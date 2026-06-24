@@ -1,0 +1,41 @@
+# ── dependencies ──────────────────────────────────────────────
+/node_modules
+/.pnp
+.pnp.js
+
+# ── next.js build output ──────────────────────────────────────
+/.next/
+/out/
+next-env.d.ts
+
+# ── production build ──────────────────────────────────────────
+/build
+/dist
+
+# ── SECRETS — never commit ────────────────────────────────────
+.env
+.env.local
+.env.production
+.env*.local
+# (the committed template is .env.example)
+
+# ── local throwaway Postgres cluster ──────────────────────────
+/.pgdata/
+
+# ── typescript / tooling caches ───────────────────────────────
+*.tsbuildinfo
+.eslintcache
+
+# ── logs ──────────────────────────────────────────────────────
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+*.log
+
+# ── os / editor ───────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# NOTE: prisma/migrations/ IS committed (required for deploy).

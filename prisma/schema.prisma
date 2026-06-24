@@ -1,0 +1,423 @@
+// ============================================================================
+//  AFRICAN HOUBARA SANCTUARY — ERP & LIMS
+//  Prisma schema (PostgreSQL)  ·  Air-gapped LAN deployment
+//  Phase 1 · Single source of truth for CHART2024 (breeding) + INCUB2024 (incub)
+// ----------------------------------------------------------------------------
+//  Conventions
+//   - All PKs are application-generated UUID v4 (no external sequence leakage).
+//   - Every FK declares an explicit onDelete / onUpdate rule.
+//   - Self-relations (pedigree) use Restrict to forbid orphaning a lineage.
+//   - Operational logs cascade from their owning entity (Bird / Egg).
+//   - Hot paths are explicitly @@index'd; natural keys are @unique.
+//   - Money/measurement floats kept as Float; identity codes kept as String.
+// ============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+//  ENUMS
+// ============================================================================
+
+enum Sex {
+  MALE
+  FEMALE
+}
+
+enum BirdStatus {
+  ACTIVE
+  INACTIVE
+  VET_CARE
+  DEAD
+  RELEASED
+}
+
+enum RearingOrigin {
+  IMPRINTED_KEEPER // critical: only imprinted birds permit manual semen / AI collection
+  PARENT_REARED
+}
+
+enum AgeClass {
+  SUB_ADULT_1Y
+  YOUNG_MATURE_2Y
+  FULL_MATURE_3_6Y
+  SENESCING_OVER_6Y
+}
+
+enum CageType {
+  FEMALE
+  MALE
+}
+
+enum CageStatus {
+  ACTIVE
+  MAINTENANCE
+  QUARANTINE
+}
+
+enum OviductGrade {
+  GRADE_0_CLOSED // "LOOKED" with no opening
+  GRADE_1_TRANSITION
+  GRADE_2_RECEPTIVE // receptive → eligible for INS
+}
+
+enum ShellQuality {
+  GOOD
+  SMALL_EGG
+  HARD_SHELL
+  ROUGH_SHELL
+  WHITE_COLOUR
+}
+
+enum CandlingStatus {
+  PENDING
+  FERTILE // "F" in INCUB sheet
+  INFERTILE // "I" in INCUB sheet
+  EARLY_MORTALITY
+}
+
+enum EggStatus {
+  INCUBATING
+  DRY_AREA_TRANSFER
+  HUMID_AREA_TRANSFER
+  TRANSFERRED_TO_HATCHER
+  HATCHED
+  EARLY_DEAD
+  PIP_DEAD
+  STUCK
+  INFERTILE_DISCARDED
+}
+
+enum ChickStage {
+  CR1_0_10_DAYS
+  CR2_11_38_DAYS
+  JUVENILE_OVER_38_DAYS
+  FINAL_RELEASED
+  FINAL_SPARE
+}
+
+enum HatchQuality {
+  GOOD
+  WEAK
+  ASSIST
+  HANDICAPPED
+  STUCK
+}
+
+// Raw event token vocabulary observed in CHART2024 cells.
+// Persisted on the readiness/insemination/egg rows so the importer is lossless.
+enum BreedingEventToken {
+  LOOKED // readiness check performed
+  FINS // first insemination of a series
+  INS // insemination
+  WAIT // "W"/"w" — recheck / hold
+  FEGG // first egg of clutch
+  EGG // egg laid
+}
+
+// Roles for local-only RBAC (no Auth0/Clerk/Firebase).
+enum UserRole {
+  ADMIN // full access, user management
+  BREEDING // CHART2024 — readiness, insemination, egg laying
+  INCUBATION // INCUB2024 — incubation ledger, weights, hatch
+  VET // veterinary observation across breeding + incubation
+  READ_ONLY // dashboards only, no mutations
+}
+
+// ============================================================================
+//  AUTH (local, stateless-JWT-in-cookie sessions persisted in PostgreSQL)
+// ============================================================================
+
+model User {
+  id           String   @id @default(uuid())
+  username     String   @unique
+  passwordHash String // argon2id — never store plaintext
+  role         UserRole @default(BREEDING)
+  displayName  String
+  locale       String   @default("en") // "en" | "ar"
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  sessions    Session[]
+  auditEvents AuditEvent[]
+
+  @@index([role])
+  @@map("users")
+}
+
+model Session {
+  id        String   @id @default(uuid())
+  userId    String
+  tokenHash String   @unique // SHA-256 of the session token stored in the cookie
+  ipAddress String? // LAN address of issuing client
+  userAgent String?
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+// Append-only audit trail — every mutating action lands here for traceability.
+model AuditEvent {
+  id         String   @id @default(uuid())
+  userId     String?
+  action     String // e.g. "egg.update.weights"
+  entityType String // e.g. "Egg"
+  entityId   String?
+  payload    Json? // before/after diff
+  createdAt  DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  @@index([entityType, entityId])
+  @@index([createdAt])
+  @@map("audit_events")
+}
+
+// ============================================================================
+//  PHYSICAL STRUCTURE — BLOCK & CAGE
+// ============================================================================
+
+model Block {
+  id           String   @id @default(uuid())
+  code         String   @unique // "A1", "B2"
+  label        String?
+  femaleRows   Int      @default(300) // configurable: F001..F300
+  maleRows     Int      @default(100) // configurable: M001..M100
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  cages Cage[]
+
+  @@map("blocks")
+}
+
+model Cage {
+  // Natural PK as specified: "A1F001" = Female cage 1 in Block A1.
+  id        String     @id // e.g. "A1F001"
+  blockId   String
+  type      CageType
+  index     Int // 1..300 (F) or 1..100 (M)
+  status    CageStatus @default(ACTIVE)
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+
+  block       Block        @relation(fields: [blockId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  occupancies CageBirdLog[]
+
+  // A bird currently assigned to this cage (1:1 active occupancy).
+  currentBird Bird? @relation("CageCurrentBird")
+
+  @@unique([blockId, type, index])
+  @@index([blockId])
+  @@index([status])
+  @@map("cages")
+}
+
+// Historical occupancy — which bird lived in which cage and when.
+model CageBirdLog {
+  id       String    @id @default(uuid())
+  cageId   String
+  birdId   String
+  movedIn  DateTime  @default(now())
+  movedOut DateTime?
+
+  cage Cage @relation(fields: [cageId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  bird Bird @relation(fields: [birdId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@index([cageId])
+  @@index([birdId])
+  @@map("cage_bird_logs")
+}
+
+// ============================================================================
+//  BIRD (with self-relational pedigree)
+// ============================================================================
+
+model Bird {
+  id                    String        @id @default(uuid())
+  ringNumber            String        @unique // "M-A142"
+  sex                   Sex
+  status                BirdStatus    @default(ACTIVE)
+  rearingOrigin         RearingOrigin
+  ageClass              AgeClass
+  // Coefficient of inbreeding F ∈ [0,1], computed recursively from pedigree.
+  inbreedingCoefficient Float         @default(0)
+
+  fatherId String?
+  motherId String?
+
+  // Current cage assignment (nullable — bird may be unassigned/quarantined).
+  currentCageId String? @unique
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // --- Pedigree self-relations (Restrict: cannot delete a referenced parent) ---
+  father        Bird?  @relation("Sire", fields: [fatherId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  mother        Bird?  @relation("Dam", fields: [motherId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  siredChildren Bird[] @relation("Sire")
+  bornChildren  Bird[] @relation("Dam")
+
+  currentCage Cage? @relation("CageCurrentBird", fields: [currentCageId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  // --- Operational relations ---
+  cageHistory      CageBirdLog[]
+  readinessLogs    FemaleReadinessLog[] // as female
+  ejaculates       SemenEjaculate[] // as male
+  inseminations    InseminationEvent[] @relation("FemaleInseminated")
+  laidEggs         Egg[]               @relation("EggMother")
+  assumedSiredEggs Egg[]               @relation("EggAssumedFather")
+
+  @@index([sex])
+  @@index([status])
+  @@index([fatherId])
+  @@index([motherId])
+  @@index([ageClass])
+  @@map("birds")
+}
+
+// ============================================================================
+//  FEMALE READINESS LOG  (CHART: "LOOKED")
+// ============================================================================
+
+model FemaleReadinessLog {
+  id                   String       @id @default(uuid())
+  femaleId             String
+  timestamp            DateTime     @default(now())
+  oviductGrade         OviductGrade
+  notes                String?
+  // Recommended delay before next check (typically 3 or 7 days).
+  recheckDelayDays     Int          @default(3)
+  // Set true if female remains GRADE_0 across 3 consecutive checks.
+  vetReferralTriggered Boolean      @default(false)
+  sourceToken          BreedingEventToken? // lossless link back to CHART cell
+
+  female Bird @relation(fields: [femaleId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@index([femaleId, timestamp])
+  @@index([oviductGrade])
+  @@map("female_readiness_logs")
+}
+
+// ============================================================================
+//  SEMEN EJACULATE  (LIMS)
+// ============================================================================
+
+model SemenEjaculate {
+  id                    String   @id @default(uuid())
+  maleId                String
+  timestamp             DateTime @default(now())
+  volumeUl              Float
+  concentrationMillionMl Float
+  totalMotilityPct      Float
+  progressiveMotilityPct Float
+  // True if feces / urates / blood present → MUST lock use of this semen.
+  contaminationFlag     Boolean  @default(false)
+  // Calculated Lake 7.1 diluent to add (µL). See lib/biology/calculations.ts.
+  lake71DiluentAddedUl  Float    @default(0)
+
+  male          Bird                @relation(fields: [maleId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  inseminations InseminationEvent[]
+
+  @@index([maleId, timestamp])
+  @@index([contaminationFlag])
+  @@map("semen_ejaculates")
+}
+
+// ============================================================================
+//  INSEMINATION EVENT  (CHART: "FINS"/"INS")
+// ============================================================================
+
+model InseminationEvent {
+  id            String   @id @default(uuid())
+  femaleId      String
+  ejaculateId   String
+  timestamp     DateTime @default(now())
+  doseVolumeUl  Float    @default(60) // standardized 60 µL
+  notes         String?
+  sourceToken   BreedingEventToken?
+
+  female    Bird           @relation("FemaleInseminated", fields: [femaleId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  ejaculate SemenEjaculate @relation(fields: [ejaculateId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([femaleId, timestamp]) // drives Last-Male-Precedence window queries
+  @@index([ejaculateId])
+  @@map("insemination_events")
+}
+
+// ============================================================================
+//  EGG  (INCUB2024 row · CHART: "FEGG"/"EGG")
+// ============================================================================
+
+model Egg {
+  id                    String          @id @default(uuid())
+  eggCode               String          @unique // "E2024-042" (laying_date + female_cage)
+  femaleId              String
+  // Computed via Last-Male-Precedence; nullable until determined.
+  assumedPaternalId     String?
+
+  layingDate            DateTime
+  setOnDate             DateTime?
+  transferDateDay10     DateTime?
+
+  weightInitialG        Float?
+  weightDay10G          Float?
+  weightDay20G          Float?
+
+  shellQuality          ShellQuality?
+  candlingStatus        CandlingStatus  @default(PENDING)
+  currentStatus         EggStatus       @default(INCUBATING)
+  multiplePaternityRisk Boolean         @default(false)
+
+  // Provenance from CHART import.
+  sourceToken           BreedingEventToken?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  mother         Bird             @relation("EggMother", fields: [femaleId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  assumedFather  Bird?            @relation("EggAssumedFather", fields: [assumedPaternalId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  chickRearing   ChickRearingLog?
+
+  @@index([femaleId, layingDate])
+  @@index([currentStatus])
+  @@index([candlingStatus])
+  @@index([layingDate]) // drives Day-10 / J20 alert feed
+  @@map("eggs")
+}
+
+// ============================================================================
+//  CHICK REARING LOG  (INCUB2024: hatch → CR1 → CR2 → juvenile)
+// ============================================================================
+
+model ChickRearingLog {
+  id                   String       @id @default(uuid())
+  eggId                String       @unique // 1:1 with the hatched egg
+  chickId              String       @unique // "C2024-012"
+  plasticRingColorId   String? // assigned upon hatching
+  currentStage         ChickStage   @default(CR1_0_10_DAYS)
+  birthWeightG         Float?
+  weightAtTransferCr2G Float?
+  weightAtJuvenileG    Float?
+  hatchQuality         HatchQuality?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  egg Egg @relation(fields: [eggId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@index([currentStage])
+  @@map("chick_rearing_logs")
+}

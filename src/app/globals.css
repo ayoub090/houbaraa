@@ -1,0 +1,134 @@
+/* ============================================================================
+ *  OBSIDIAN SCIENTIFIC HUD TERMINAL — global tokens
+ *  Locally-bundled JetBrains Mono (no external/Google fonts).
+ * ========================================================================== */
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/JetBrainsMono-Regular.woff2") format("woff2");
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("/fonts/JetBrainsMono-SemiBold.woff2") format("woff2");
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("/fonts/JetBrainsMono-Bold.woff2") format("woff2");
+}
+
+/* Bundled Arabic face (RTL keeper UI) — no system dependency, no remote fetch */
+@font-face {
+  font-family: "Noto Naskh Arabic";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/NotoNaskhArabic-Regular.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Noto Naskh Arabic";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("/fonts/NotoNaskhArabic-Bold.woff2") format("woff2");
+}
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", monospace;
+  /* RTL fallback: JetBrains Mono lacks Arabic glyphs. Use dense, locally
+     available Arabic-capable faces (Windows: Segoe UI / Tahoma; Linux: Noto /
+     DejaVu) so keeper-level Arabic keys render cleanly without breaking HUD
+     proportions. No remote/Google font is fetched. */
+  --font-arabic: "Noto Naskh Arabic", "Noto Sans Arabic", "Segoe UI", Tahoma,
+    "DejaVu Sans", ui-sans-serif, sans-serif;
+
+  /* Achromatic obsidian bases */
+  --hud-bg-900: #020617;
+  --hud-bg-800: #0b1120;
+  --hud-bg-700: #0f172a;
+  --hud-bg-600: #1e293b;
+
+  /* Sharp high-contrast borders */
+  --hud-border: #1f2a3c;
+  --hud-border-strong: #334155;
+
+  /* Text */
+  --hud-text: #e2e8f0;
+  --hud-text-dim: #94a3b8;
+  --hud-text-faint: #64748b;
+
+  /* Status badge scale (vivid, high-contrast, no soft tints) */
+  --st-grey: #475569;
+  --st-green: #16a34a;
+  --st-amber: #d97706;
+  --st-blue: #2563eb;
+  --st-red: #dc2626;
+
+  /* Sex-coding accents for the pedigree tree (scoped, achromatic-compatible) */
+  --sex-m: #2563eb; /* male   — blue */
+  --sex-f: #db2777; /* female — rose */
+}
+
+* {
+  border-color: var(--hud-border);
+}
+
+html,
+body {
+  background: var(--hud-bg-900);
+  color: var(--hud-text);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* RTL logical defaults — pairs with dir="rtl" on <html> when Arabic active.
+   Swap the body face to the Arabic-capable stack; quantitative `.hud-num`
+   cells below force JetBrains Mono back so digits stay tabular/aligned. */
+[dir="rtl"] body {
+  font-family: var(--font-arabic);
+  letter-spacing: 0;
+}
+
+/* Dense scrollbars for the data matrices */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: var(--hud-bg-900);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--hud-border-strong);
+  border-radius: 0;
+}
+
+/* Tabular numerics so quantitative columns align under low light.
+   Force JetBrains Mono even under dir="rtl" so measurements stay monospaced. */
+.hud-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+/* Sharp status square primitive (no border-radius) */
+.hud-badge {
+  display: inline-block;
+  width: 0.75rem;
+  height: 0.75rem;
+  border-radius: 0;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.45);
+}
